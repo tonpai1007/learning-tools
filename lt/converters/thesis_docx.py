@@ -86,11 +86,13 @@ LABELS: dict[str, dict[str, str]] = {
         "chapter": "CHAPTER {n}", "table": "Table", "figure": "Figure",
         "toc": "TABLE OF CONTENTS", "lot": "LIST OF TABLES", "lof": "LIST OF FIGURES",
         "ack": "ACKNOWLEDGEMENT", "abstract_th": "บทคัดย่อ", "abstract_en": "ABSTRACT IN ENGLISH",
+        "page": "Page", "toc_abstract_th": "ABSTRACT IN THAI", "toc_abstract_en": "ABSTRACT IN ENGLISH",
     },
     "th": {
         "chapter": "บทที่ {n}", "table": "ตารางที่", "figure": "รูปที่",
         "toc": "สารบัญ", "lot": "สารบัญตาราง", "lof": "สารบัญรูป",
         "ack": "กิตติกรรมประกาศ", "abstract_th": "บทคัดย่อ", "abstract_en": "ABSTRACT",
+        "page": "หน้า", "toc_abstract_th": "บทคัดย่อภาษาไทย", "toc_abstract_en": "บทคัดย่อภาษาอังกฤษ",
     },
 }
 
@@ -368,6 +370,7 @@ INLINE_RE = re.compile(r"(\*\*.+?\*\*|\*[^*]+?\*|`[^`]+?`|\$[^$\n]+?\$)")
 
 # Thai thesis: insert zero-width word-break hints (see thai_wordbreak.py).
 _THAI_WORD_BREAKS = False
+_ACTIVE_LABELS: dict[str, str] = LABELS["en"]   # set per document in convert_thesis_md
 
 
 def _tw(text: str) -> str:
@@ -652,7 +655,7 @@ def _render_abstract(doc: Document, meta: dict[str, str], thai: bool = False) ->
     _centered(doc, "", 16, space_after=12)
     heading = labels["abstract_th"] if thai else labels["abstract_en"]
     hp = _centered(doc, heading, 24, bold=True, space_after=12)
-    _add_tc(hp, "บทคัดย่อภาษาไทย" if thai else "บทคัดย่อภาษาอังกฤษ")
+    _add_tc(hp, labels["toc_abstract_th"] if thai else labels["toc_abstract_en"])
     if thai:
         abstract = meta.get("abstract_thai") or THAI_ABSTRACT_PLACEHOLDER
     else:
@@ -690,7 +693,7 @@ def _page_header_line(doc: Document, left: str = "") -> None:
     p.paragraph_format.first_line_indent = Inches(0)
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
     p.paragraph_format.tab_stops.add_tab_stop(Inches(5.77), alignment=2)  # RIGHT
-    _run_font(p.add_run(f"{left}\tหน้า"), 16, bold=True)
+    _run_font(p.add_run(f"{left}\t{_ACTIVE_LABELS['page']}"), 16, bold=True)
 
 
 def _render_toc(doc: Document, title: str = "TABLE OF CONTENTS") -> None:
@@ -726,7 +729,7 @@ def _render_list_page(doc: Document, title: str, seq_name: str,
     _run_font(r, 24, bold=True)
     _add_tc(h, title)
     if _P.get("toc_tc"):
-        _page_header_line(doc, "ตารางที่" if seq_name == "Table" else "รูปที่")
+        _page_header_line(doc, _ACTIVE_LABELS["table" if seq_name == "Table" else "figure"])
     p = doc.add_paragraph()
     p.paragraph_format.first_line_indent = Inches(0)
     _add_toc_field(p, f'TOC \\c "{seq_name}" \\h \\z',
@@ -739,13 +742,13 @@ def _render_list_page(doc: Document, title: str, seq_name: str,
 
 class _BodyRenderer:
     def __init__(self, doc: Document, base_dir: Path,
-                 labels: dict[str, str] | None = None):
+                 labels: dict[str, str] | None = None, first_chapter: int = 1):
         self.doc = doc
         self.base_dir = base_dir
         self.labels = labels or LABELS["en"]
         self.sections_started = 0
         self.in_bibliography = False
-        self.chapter = 0
+        self.chapter = first_chapter - 1  # a batch of later chapters keeps its real numbers
         self.table_no = 0
         self.figure_no = 0
         self.equation_no = 0
@@ -920,8 +923,8 @@ MATH_RE = re.compile(r"^\$\$(.+?)\$\$\s*$")
 
 
 def render_body(doc: Document, body_md: str, base_dir: Path,
-                labels: dict[str, str] | None = None) -> None:
-    renderer = _BodyRenderer(doc, base_dir, labels)
+                labels: dict[str, str] | None = None, first_chapter: int = 1) -> None:
+    renderer = _BodyRenderer(doc, base_dir, labels, first_chapter=first_chapter)
     lines = body_md.split("\n")
     in_code = False
     code_lines: list[str] = []
@@ -1070,7 +1073,8 @@ def convert_thesis_md(
     _set_profile(meta)                    # fonts, faculty names, label wording
     labels = _labels(meta)
     thai = labels is LABELS["th"]
-    global _THAI_WORD_BREAKS
+    global _THAI_WORD_BREAKS, _ACTIVE_LABELS
+    _ACTIVE_LABELS = labels
     _THAI_WORD_BREAKS = thai and str(meta.get("thai_word_breaks", "true")).lower() != "false"
     if _THAI_WORD_BREAKS:
         from lt.converters import thai_wordbreak
@@ -1105,8 +1109,16 @@ def convert_thesis_md(
     _setup_page(body)
     _configure_body_section(body)
 
-    render_body(doc, body_md, md_path.parent, labels)
+    # "first_chapter: 4" in front matter numbers a batch of later chapters 4, 5, ... (default 1)
+    render_body(doc, body_md, md_path.parent, labels, first_chapter=int(meta.get("first_chapter", 1) or 1))
 
     output_docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(output_docx))
+
+    # Opt-in: "figure_layout: own-page" in front matter puts each figure on its own page,
+    # scaled to the text block; "rotate_wide_figures: false" keeps wide figures upright.
+    if str(meta.get("figure_layout", "inline")).lower() in ("own-page", "own_page", "page"):
+        from lt.thesis_figures import figures_on_own_pages
+        rotate = str(meta.get("rotate_wide_figures", "true")).lower() != "false"
+        figures_on_own_pages(output_docx, rotate_threshold=0.75 if rotate else None)
     return output_docx

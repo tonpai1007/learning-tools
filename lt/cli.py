@@ -169,6 +169,11 @@ def cmd_capabilities(args):
     console.print("  lt md [--title --output --content --dry_run] - Generate Markdown document")
     console.print("  lt thesis <input.md> [-o output.docx] - Convert Markdown thesis to KMITL-template DOCX")
     console.print("  lt lint-thesis <file.docx> [--json] - Check thesis DOCX against KMITL template rules")
+    console.print("  lt thesis-build <thesis.yaml> [--chapters 4-7] - Build thesis docx+PDF (figures, lint) from a config")
+    console.print("  lt check-thesis <dir|files> [--bib F] [--forbid TERM] - Check refs/citations/terms in thesis Markdown")
+    console.print("  lt mermaid <file.mmd|dir> [-o out] [--font TH] - Render Mermaid diagrams to PNG")
+    console.print("  lt figure-pages <file.docx> [--no-rotate] - Put each figure on its own page")
+    console.print("  lt preview <file.docx> [--find TEXT] [--images] - DOCX -> PDF + page montage PNG")
     console.print("  lt mcp-server                      - Run the MCP server (tools for agents; see lt/mcp_server.py)")
     console.print("  lt capabilities        - Show this capabilities list")
 
@@ -360,6 +365,78 @@ def cmd_thesis(args):
         logger.exception("Thesis conversion failed")
 
 
+def cmd_thesis_build(args):
+    """Build a thesis (or a chapter batch) from a thesis.yaml config: figures, docx, lint, PDF."""
+    from .thesis_build import build_thesis
+
+    result = build_thesis(args.config, chapters=args.chapters, figures_force=args.figures,
+                          pdf=not args.no_pdf, log=print)
+    lint = result.get("lint")
+    if lint is not None and not lint.get("compliant", True):
+        sys.exit(1)
+
+
+def cmd_mermaid(args):
+    """Render Mermaid .mmd file(s) to PNG with headless Chrome/Edge."""
+    from .mermaid_render import find_font, render_dir, render_file
+
+    src = Path(args.source)
+    font = None
+    if args.font:
+        font = find_font() if args.font.upper() == "TH" else Path(args.font)
+        if font is None:
+            console.print("[yellow]TH Sarabun font not found; using the default font[/yellow]")
+    if src.is_dir():
+        done = render_dir(src, args.output, force=args.force, font_path=font)
+        console.print(f"[green]Rendered {len(done)} diagram(s)[/green]" + ("" if done else " (all up to date)"))
+        for p in done:
+            console.print(f"  {p}")
+    else:
+        out = render_file(src, args.output, font_path=font)
+        console.print(f"[green]Rendered:[/green] {out}")
+
+
+def cmd_figure_pages(args):
+    """Put every figure of a .docx on its own page, scaled to fill the text block."""
+    from .thesis_figures import figures_on_own_pages
+
+    n = figures_on_own_pages(args.path, args.output, rotate_threshold=None if args.no_rotate else 0.75)
+    console.print(f"[green]{n} figure(s) placed on their own pages:[/green] {args.output or args.path}")
+
+
+def cmd_check_thesis(args):
+    """Check Markdown thesis chapters for broken references, citations, dropped terms, placeholders."""
+    import json
+
+    from .thesis_check import check_thesis, format_report
+
+    report = check_thesis(args.paths, bibliography=args.bib, forbid=args.forbid or [])
+    # plain print: the report contains [brackets] that rich would treat as markup
+    print(format_report(report))
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    if not report["summary"]["ok"]:
+        sys.exit(1)
+
+
+def cmd_preview(args):
+    """Convert a .docx to PDF and save a page montage PNG."""
+    from .docx_preview import docx_to_pdf, find_pages, montage
+
+    pdf, n = docx_to_pdf(args.path)
+    console.print(f"[green]PDF:[/green] {pdf} ({n} pages)")
+    pages: list[int] = []
+    if args.pages:
+        pages += [int(x) - 1 for x in args.pages.split(",") if x.strip()]
+    for text in args.find or []:
+        pages += find_pages(pdf, text=text)
+    if args.images:
+        pages += find_pages(pdf, images=True)
+    pages = sorted(set(pages)) or [0]
+    out = montage(pdf, pages, args.output or Path(args.path).with_suffix(".preview.png"), cols=args.cols)
+    console.print(f"[green]Montage of pages {', '.join(str(p + 1) for p in pages)}:[/green] {out}")
+
+
 def cmd_lint_thesis(args):
     """Check a thesis .docx against the KMITL template formatting rules."""
     from .thesis_lint import format_report, lint_thesis_docx
@@ -490,6 +567,32 @@ def build_parser():
     sp = sub.add_parser("lint-thesis", help="check a thesis .docx against the KMITL template rules")
     sp.add_argument("path", help="path to the .docx file")
     sp.add_argument("--json", action="store_true", help="also print the full JSON report")
+    sp = sub.add_parser("thesis-build", help="build a thesis from thesis.yaml: figures, docx, lint, PDF (whole or a chapter batch)")
+    sp.add_argument("config", help="thesis.yaml (see lt/thesis_build.py for the keys)")
+    sp.add_argument("--chapters", help="only this batch, e.g. 4-7 -> <name>_ch4-7.docx")
+    sp.add_argument("--figures", action="store_true", help="re-render all Mermaid figures")
+    sp.add_argument("--no-pdf", action="store_true", help="skip the Word/LibreOffice field update and PDF")
+    sp = sub.add_parser("check-thesis", help="check thesis Markdown: references, citations, dropped terms, placeholders")
+    sp.add_argument("paths", nargs="+", help="chapter .md files or folders of them")
+    sp.add_argument("--bib", help="bibliography .md (one 'Surname, X. (YYYY). ...' entry per line)")
+    sp.add_argument("--forbid", action="append", help="term that must not appear (repeatable)")
+    sp.add_argument("--json", action="store_true", help="also print the full JSON report")
+    sp = sub.add_parser("mermaid", help="render Mermaid .mmd file(s) to PNG")
+    sp.add_argument("source", help=".mmd file or folder of .mmd files")
+    sp.add_argument("-o", "--output", help="output .png (file) or folder (folder input)")
+    sp.add_argument("--font", help="TTF path for labels, or 'TH' to use TH Sarabun")
+    sp.add_argument("--force", action="store_true", help="re-render even if the PNG is up to date")
+    sp = sub.add_parser("figure-pages", help="put every figure of a .docx on its own page")
+    sp.add_argument("path", help=".docx to process (in place unless -o)")
+    sp.add_argument("-o", "--output", help="write to this .docx instead")
+    sp.add_argument("--no-rotate", action="store_true", help="keep wide figures upright")
+    sp = sub.add_parser("preview", help="convert a .docx to PDF and save a page montage PNG")
+    sp.add_argument("path", help=".docx file")
+    sp.add_argument("--find", action="append", help="include pages containing this text (repeatable)")
+    sp.add_argument("--images", action="store_true", help="include pages with images")
+    sp.add_argument("--pages", help="comma-separated 1-based page numbers")
+    sp.add_argument("--cols", type=int, default=4, help="pages per row")
+    sp.add_argument("-o", "--output", help="montage .png path")
     sp = sub.add_parser("mcp-server", help="run the MCP server exposing lt tools to AI agents")
     sp.add_argument("transport", nargs="?", default="stdio", choices=["stdio", "sse"],
                     help="MCP transport (default: stdio)")
@@ -515,6 +618,11 @@ def main(argv=None):
             "md": cmd_md,
             "thesis": cmd_thesis,
             "lint-thesis": cmd_lint_thesis,
+            "check-thesis": cmd_check_thesis,
+            "thesis-build": cmd_thesis_build,
+            "mermaid": cmd_mermaid,
+            "figure-pages": cmd_figure_pages,
+            "preview": cmd_preview,
             "mcp-server": cmd_mcp_server,
             "study-guide": cmd_study_guide, "all": cmd_all, "clean": cmd_clean,
             "export-plans": cmd_export_plans, "ingest-pdf": cmd_ingest_pdf,

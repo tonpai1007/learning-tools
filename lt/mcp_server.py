@@ -92,6 +92,93 @@ def lint_thesis_docx(docx_path: str) -> str:
 
 
 @mcp.tool()
+def build_thesis_project(config_path: str, chapters: str = "", rerender_figures: bool = False,
+                         pdf: bool = True) -> str:
+    """Build a thesis from its thesis.yaml config: render Mermaid figures, assemble chapters with
+    a cited-only bibliography, convert (kmitl template or draft), place figures on their own
+    pages, lint, update fields and export a PDF.
+
+    chapters: optional batch such as "4-7" (keeps real chapter/table/figure numbers).
+    Returns the output paths, page count and lint summary.
+    """
+    from .thesis_build import build_thesis
+
+    log: list[str] = []
+    result = build_thesis(config_path, chapters=chapters or None, figures_force=rerender_figures,
+                          pdf=pdf, log=log.append)
+    result["log"] = log
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def check_thesis_markdown(paths: list[str], bibliography: str = "", forbid: list[str] | None = None) -> str:
+    """Check Markdown thesis chapters for consistency problems (read-only).
+
+    paths: chapter .md files or folders of them. bibliography: optional .md with one
+    'Surname, X. (YYYY). ...' entry per line. forbid: terms that must not appear (e.g. a
+    construct dropped from the study). Reports Table/Figure references without captions,
+    duplicate caption numbers, citations missing from the bibliography, uncited entries,
+    forbidden terms and leftover placeholders. Returns the JSON report.
+    """
+    from .thesis_check import check_thesis
+
+    report = check_thesis(paths, bibliography=bibliography or None, forbid=forbid or [])
+    return json.dumps(report, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def render_mermaid(source: str, output_png: str, thai_font: bool = False) -> str:
+    """Render a Mermaid diagram to PNG with headless Chrome/Edge.
+
+    source: a path to a .mmd file, or the Mermaid source text itself. thai_font: use
+    TH Sarabun for labels (for Thai documents). Sequence, ER and state diagrams get
+    readable 24px text. Returns the PNG path and pixel size.
+    """
+    from .mermaid_render import find_font
+    from .mermaid_render import render_mermaid as _render
+
+    p = Path(source)
+    text = p.read_text(encoding="utf-8") if p.suffix == ".mmd" and p.exists() else source
+    size = _render(text, output_png, font_path=find_font() if thai_font else None)
+    return json.dumps({"png": output_png, "size": list(size)})
+
+
+@mcp.tool()
+def place_figures_on_own_pages(docx_path: str, output_path: str = "", rotate_wide: bool = True) -> str:
+    """Put every figure of a .docx on its own page, scaled to fill the text block.
+
+    Each picture paragraph starts a new page, the image grows to the full text width (or
+    usable height), wide images are rotated 90 degrees when rotate_wide is true, and the
+    text after the caption starts on the next page. Saves in place unless output_path.
+    """
+    from .thesis_figures import figures_on_own_pages
+
+    n = figures_on_own_pages(docx_path, output_path or None, rotate_threshold=0.75 if rotate_wide else None)
+    return json.dumps({"figures": n, "output": output_path or docx_path})
+
+
+@mcp.tool()
+def preview_docx(docx_path: str, find: list[str] | None = None, images: bool = False,
+                 pages: list[int] | None = None, output_png: str = "") -> str:
+    """Convert a .docx to PDF (Word or LibreOffice) and save a montage PNG of chosen pages.
+
+    find: include pages containing these texts; images: include pages with pictures;
+    pages: 1-based page numbers. Look at the returned PNG to check layout.
+    """
+    from .docx_preview import docx_to_pdf, find_pages, montage
+
+    pdf, n = docx_to_pdf(docx_path)
+    sel = [p - 1 for p in pages or []]
+    for text in find or []:
+        sel += find_pages(pdf, text=text)
+    if images:
+        sel += find_pages(pdf, images=True)
+    sel = sorted(set(sel)) or [0]
+    png = montage(pdf, sel, output_png or str(Path(docx_path).with_suffix(".preview.png")))
+    return json.dumps({"pdf": str(pdf), "pages": n, "montage": str(png), "montage_pages": [p + 1 for p in sel]})
+
+
+@mcp.tool()
 def generate_md_document(content: str, output_path: str = "") -> str:
     """Generate a Markdown (.md) document from text/markdown content.
 
@@ -126,6 +213,11 @@ def list_capabilities() -> str:
     tools = {
         "generate_thesis_docx": "Markdown -> KMITL thesis-template .docx (+ compliance check)",
         "lint_thesis_docx": "Validate a thesis .docx against the KMITL template rules",
+        "build_thesis_project": "thesis.yaml -> figures + docx + lint + PDF (whole thesis or a chapter batch)",
+        "check_thesis_markdown": "Check thesis Markdown: references, citations, dropped terms, placeholders",
+        "render_mermaid": "Mermaid source/.mmd -> PNG (headless Chrome, optional Thai font)",
+        "place_figures_on_own_pages": "Put each figure of a .docx on its own page, scaled/rotated",
+        "preview_docx": ".docx -> PDF + page montage PNG for visual checks",
         "generate_md_document": "Text/markdown -> .md file",
         "generate_docx_from_markdown": "Markdown-style text -> plain styled .docx",
         "list_capabilities": "This listing",
@@ -138,7 +230,8 @@ def list_capabilities() -> str:
             "notes": (
                 "Thesis markdown contract: YAML front matter for metadata; "
                 "'# Chapter' headings; pipe tables; ![caption](path) images; "
-                "$$equation$$ blocks."
+                "$$equation$$ blocks; 'figure_layout: own-page' in front matter puts "
+                "each figure on its own page."
             ),
         },
         ensure_ascii=False,

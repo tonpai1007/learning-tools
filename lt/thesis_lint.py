@@ -204,7 +204,8 @@ def lint_thesis_docx(docx_path: str | Path) -> dict[str, Any]:
     label_idx = [i for i, t in enumerate(texts) if label_re.fullmatch(t)]
     if label_idx:
         numbers = [int(label_re.fullmatch(texts[i]).group(1)) for i in label_idx]
-        sequential = numbers == list(range(1, len(numbers) + 1))
+        # consecutive from the first label, so a batch of chapters 4-7 also passes
+        sequential = numbers == list(range(numbers[0], numbers[0] + len(numbers)))
         paired = all(i + 1 < len(paras) and paras[i + 1].style.name == "Heading 1"
                      for i in label_idx)
         status = "pass" if sequential and paired else "warn"

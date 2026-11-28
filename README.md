@@ -91,14 +91,63 @@ Exposed tools:
 - `lint_thesis_docx` — validate a thesis .docx against the KMITL template rules
 - `generate_md_document` — text/markdown -> .md file
 - `generate_docx_from_markdown` — markdown-style text -> plain styled .docx
+- `build_thesis_project` — thesis.yaml -> figures + docx + lint + PDF (whole thesis or a chapter batch)
+- `check_thesis_markdown` — check thesis Markdown: references, citations, dropped terms, placeholders
+- `render_mermaid` — Mermaid source / .mmd -> PNG (headless Chrome, optional Thai font)
+- `place_figures_on_own_pages` — put each figure of a .docx on its own page, scaled/rotated
+- `preview_docx` — .docx -> PDF + page montage PNG for visual checks
 - `list_capabilities` — tool listing
 
 ### Thesis pipeline (KMITL template)
 
 ```bash
-python -m lt thesis sources/thesis.md -o output/thesis.docx   # generate
-python -m lt lint-thesis output/thesis.docx                   # validate
+python -m lt check-thesis chapters/ --bib references/Bibliography.md   # check the Markdown first
+python -m lt mermaid figures/src -o figures --font TH                 # diagrams -> PNG
+python -m lt thesis sources/thesis.md -o output/thesis.docx           # generate
+python -m lt lint-thesis output/thesis.docx                           # validate the template
+python -m lt preview output/thesis.docx --images                      # look at the result
 ```
+
+For a whole thesis project, describe it once in a `thesis.yaml` and build everything with one command:
+
+```bash
+python -m lt thesis-build thesis/th/thesis.yaml                 # whole thesis -> build/<name>.docx + .pdf
+python -m lt thesis-build thesis/th/thesis.yaml --chapters 4-7  # one batch -> build/<name>_ch4-7.docx + .pdf
+```
+
+```yaml
+name: thesis_th                      # output name
+format: kmitl                        # kmitl (template converter) | draft (pour into an existing .docx)
+front_matter: 0_front_matter.md      # kmitl: YAML front matter (title, author, lang, ...)
+chapters: [1_Introduction_TH.md, 2_Literature_Review_TH.md, 3_Research_Methodology_TH.md]
+bibliography: ../references/Bibliography.md   # only entries cited in the build are kept
+bibliography_heading: "บรรณานุกรม {-}"
+figures: {src: figures/src, out: figures, font: TH}   # *.mmd -> PNG; font TH | file.ttf | none
+figure_pages: true                   # every figure on its own page
+normalize: draft                     # kmitl: convert draft-style chapters ("# 4 — Title", "**Table 4.1**",
+                                     #        mermaid + "**Figure 4.1**", <sub>/<sup>) first
+build_dir: build
+template: template.docx              # draft only: .docx whose title page / page setup is kept
+title: "MY TITLE"                    # draft only
+```
+
+`thesis-build` renders figures, assembles the chapters (a batch keeps its real chapter, table and figure numbers), converts, places figures on their own pages, lints (kmitl), and has Word update the TOC / list fields and export the PDF. A section heading directly before a figure moves to the figure's page. Modules: `lt/thesis_build.py`, `lt/converters/draft_docx.py`, `lt/converters/md_normalize.py`. MCP tool: `build_thesis_project`.
+
+| Command | Module | What it does |
+|---|---|---|
+| `check-thesis <dir\|files> [--bib F] [--forbid TERM] [--json]` | `lt/thesis_check.py` | Read-only. Flags "Table/Figure N.N" references with no caption, duplicate caption numbers, author-year citations missing from the bibliography, uncited bibliography entries, terms you dropped from the study (`--forbid`, repeatable), and leftover placeholders (`[NAME SURNAME]`, `[ร่าง …]`, TODO). Exit code 1 when there are errors, so it can gate a build. |
+| `mermaid <file.mmd\|dir> [-o out] [--font TH\|path] [--force]` | `lt/mermaid_render.py` | Renders Mermaid with headless Chrome/Edge (no Node needed). Flowchart, sequence, ER and state diagrams get readable 24px text; sequence diagrams wrap messages and skip the repeated actor row. `--font TH` uses TH Sarabun so Thai labels match the document. Folder mode re-renders only changed diagrams. Set `LT_CHROME` if the browser is not found. |
+| `figure-pages <file.docx> [-o out] [--no-rotate]` | `lt/thesis_figures.py` | Puts every figure (picture + caption) on its own page, scaled to fill the text block; wide figures are rotated 90° (top toward the binding edge) unless `--no-rotate`. Works on any .docx. |
+| `preview <file.docx> [--find TEXT] [--images] [--pages 1,5] [-o png]` | `lt/docx_preview.py` | Converts to PDF with Word (updates TOC/list fields) or LibreOffice, then saves the chosen pages side by side in one PNG. Needs PyMuPDF. |
+
+`lt thesis` front matter options:
+
+```yaml
+figure_layout: own-page      # each figure on its own page (default: inline)
+rotate_wide_figures: false   # keep wide figures upright (default: rotate)
+```
+
+Tests: `python -m pytest tests/test_thesis_tools.py tests/test_thesis_build.py` (set `LT_SLOW_TESTS=1` to also run the Chrome/Word tests).
 
 User LLM/AI Agent flows through the system:
 
